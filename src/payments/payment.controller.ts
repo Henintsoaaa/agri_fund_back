@@ -9,7 +9,6 @@ import {
   HttpCode,
   BadRequestException,
   UseGuards,
-  ForbiddenException,
 } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
@@ -17,6 +16,10 @@ import { BetterAuthGuard } from '../common/guards/better-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { PaymentService } from './payment.service';
+
+type AuthenticatedPaymentRequest = Request & {
+  user: { id: string; role: string };
+};
 
 @Controller('payment')
 export class PaymentController {
@@ -36,13 +39,31 @@ export class PaymentController {
       amount: number;
       provider?: 'STRIPE' | 'PAYPAL' | 'BANK_TRANSFER';
     },
-    @Req() req,
+    @Req() req: AuthenticatedPaymentRequest,
   ) {
     return await this.paymentService.processPayment(
       body.investmentId,
       body.amount,
       body.provider || 'STRIPE',
       req.user, // Pass user for authorization check
+    );
+  }
+
+  @Post('paypal/capture/:transactionId')
+  @UseGuards(BetterAuthGuard, RolesGuard)
+  @Roles('INVESTOR', 'ADMIN')
+  async capturePayPalOrder(
+    @Param('transactionId') transactionId: string,
+    @Body() body: { orderId?: string },
+    @Req() req: AuthenticatedPaymentRequest,
+  ) {
+    if (!body?.orderId) {
+      throw new BadRequestException('Identifiant de commande PayPal manquant.');
+    }
+    return this.paymentService.capturePayPalOrder(
+      transactionId,
+      body.orderId,
+      req.user,
     );
   }
 
@@ -94,7 +115,7 @@ export class PaymentController {
   @Roles('INVESTOR', 'ADMIN')
   async getProviderStatus(
     @Param('transactionId') transactionId: string,
-    @Req() req,
+    @Req() req: AuthenticatedPaymentRequest,
   ) {
     return await this.paymentService.getProviderStatus(
       transactionId,
@@ -146,6 +167,25 @@ export class WebhookController {
       throw new BadRequestException('Raw body manquant');
     }
 
-    return await this.paymentService.handleWebhook('PAYPAL', req.rawBody, '');
+    const headerNames = [
+      'paypal-auth-algo',
+      'paypal-cert-url',
+      'paypal-transmission-id',
+      'paypal-transmission-sig',
+      'paypal-transmission-time',
+    ];
+    const headers = Object.fromEntries(
+      headerNames.flatMap((name) => {
+        const value = req.headers[name];
+        return typeof value === 'string' ? [[name, value]] : [];
+      }),
+    );
+
+    return await this.paymentService.handleWebhook(
+      'PAYPAL',
+      req.rawBody,
+      '',
+      headers,
+    );
   }
 }

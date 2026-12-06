@@ -1,4 +1,4 @@
-import { IsString, IsNumber, IsOptional, Min, IsEnum } from 'class-validator';
+import { IsString, IsInt, IsOptional, Min, IsEnum } from 'class-validator';
 import { InvestmentStatus } from '@/generated/prisma/enums';
 
 export class CreateInvestmentDto {
@@ -8,8 +8,8 @@ export class CreateInvestmentDto {
   @IsString()
   projectStageId: string;
 
-  @IsNumber()
-  @Min(0.01, { message: 'Le montant doit être supérieur à 0' })
+  @IsInt()
+  @Min(1, { message: 'Le montant doit être supérieur à 0 MGA' })
   amount: number;
 
   @IsOptional()

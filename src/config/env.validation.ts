@@ -24,7 +24,9 @@ export const envValidationSchema = Joi.object({
   // Stripe (optional in development)
   STRIPE_SECRET_KEY: Joi.string().when('NODE_ENV', {
     is: 'production',
-    then: Joi.required(),
+    then: Joi.string()
+      .pattern(/^sk_live_/)
+      .required(),
     otherwise: Joi.optional(),
   }),
   STRIPE_WEBHOOK_SECRET: Joi.string().when('NODE_ENV', {
@@ -32,6 +34,56 @@ export const envValidationSchema = Joi.object({
     then: Joi.required(),
     otherwise: Joi.optional(),
   }),
+  PAYPAL_MGA_ENABLED: Joi.boolean().default(false),
+  PAYPAL_CLIENT_ID: Joi.string().when('PAYPAL_MGA_ENABLED', {
+    is: true,
+    then: Joi.required(),
+    otherwise: Joi.optional(),
+  }),
+  PAYPAL_CLIENT_SECRET: Joi.string().when('PAYPAL_MGA_ENABLED', {
+    is: true,
+    then: Joi.required(),
+    otherwise: Joi.optional(),
+  }),
+  PAYPAL_WEBHOOK_ID: Joi.string().when('PAYPAL_MGA_ENABLED', {
+    is: true,
+    then: Joi.required(),
+    otherwise: Joi.optional(),
+  }),
+  PAYPAL_MODE: Joi.string()
+    .valid('sandbox', 'live')
+    .default('sandbox')
+    .when('PAYPAL_MGA_ENABLED', {
+      is: true,
+      then: Joi.when('NODE_ENV', {
+        is: 'production',
+        then: Joi.valid('live').required(),
+      }),
+    }),
+  BANK_IBAN: Joi.string().when('NODE_ENV', {
+    is: 'production',
+    then: Joi.required(),
+    otherwise: Joi.optional(),
+  }),
+  BANK_BIC: Joi.string().when('NODE_ENV', {
+    is: 'production',
+    then: Joi.required(),
+    otherwise: Joi.optional(),
+  }),
+  BANK_BENEFICIARY: Joi.string().when('NODE_ENV', {
+    is: 'production',
+    then: Joi.required(),
+    otherwise: Joi.optional(),
+  }),
+  FRONTEND_URL: Joi.string()
+    .uri()
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.string()
+        .uri({ scheme: ['https'] })
+        .required(),
+      otherwise: Joi.optional(),
+    }),
 
   // Logging
   LOG_LEVEL: Joi.string()

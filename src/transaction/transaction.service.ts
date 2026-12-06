@@ -91,6 +91,107 @@ export class TransactionService {
       throw new NotFoundException('Transaction introuvable');
     }
 
+    if (
+      transaction.type === TransactionType.REFUND &&
+      status === TransactionStatus.SUCCESS &&
+      transaction.status !== TransactionStatus.SUCCESS
+    ) {
+      return await this.prisma.$transaction(async (tx) => {
+        const statusUpdate = await tx.transaction.updateMany({
+          where: {
+            id: transactionId,
+            status: { not: TransactionStatus.SUCCESS },
+          },
+          data: { status },
+        });
+
+        const updatedTransaction = await tx.transaction.findUniqueOrThrow({
+          where: { id: transactionId },
+          include: {
+            investment: {
+              include: {
+                user: { select: { id: true, name: true, email: true } },
+                projectStage: {
+                  include: {
+                    project: {
+                      select: {
+                        id: true,
+                        title: true,
+                        ownerId: true,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        });
+
+        if (statusUpdate.count === 0) return updatedTransaction;
+
+        const stageUpdate = await tx.project_stage.updateMany({
+          where: {
+            id: transaction.investment.projectStageId,
+            currentAmount: { gte: transaction.amount },
+          },
+          data: {
+            currentAmount: { decrement: transaction.amount },
+          },
+        });
+        if (stageUpdate.count !== 1) {
+          throw new BadRequestException(
+            'Le remboursement dépasserait le montant collecté pour cette étape.',
+          );
+        }
+
+        const [stage, refunds] = await Promise.all([
+          tx.project_stage.findUniqueOrThrow({
+            where: { id: transaction.investment.projectStageId },
+          }),
+          tx.transaction.aggregate({
+            where: {
+              investmentId: transaction.investmentId,
+              type: TransactionType.REFUND,
+              status: TransactionStatus.SUCCESS,
+            },
+            _sum: { amount: true },
+          }),
+        ]);
+
+        if (
+          stage.statut === 'FUNDED' &&
+          stage.currentAmount < stage.targetAmount
+        ) {
+          await tx.project_stage.update({
+            where: { id: stage.id },
+            data: { statut: 'OPEN' },
+          });
+        }
+
+        if ((refunds._sum.amount || 0) >= transaction.investment.amount) {
+          await tx.investment.updateMany({
+            where: {
+              id: transaction.investmentId,
+              status: 'CONFIRMED',
+            },
+            data: { status: 'CANCELLED' },
+          });
+        }
+
+        await this.notificationService.notifyRefundProcessed(
+          updatedTransaction.investment.id,
+          updatedTransaction.investment.user.id,
+          updatedTransaction.investment.user.name,
+          updatedTransaction.amount,
+          updatedTransaction.investment.projectStage.project.title,
+          updatedTransaction.investment.projectStage.project.id,
+          updatedTransaction.investment.projectStage.project.ownerId,
+        );
+
+        return updatedTransaction;
+      });
+    }
+
     // Si c'est une transaction PAYMENT qui passe à SUCCESS,
     // il faut confirmer l'investissement
     if (
@@ -99,10 +200,36 @@ export class TransactionService {
       transaction.status !== TransactionStatus.SUCCESS
     ) {
       return await this.prisma.$transaction(async (tx) => {
-        // Mettre à jour la transaction
-        const updatedTransaction = await tx.transaction.update({
-          where: { id: transactionId },
+        const statusUpdate = await tx.transaction.updateMany({
+          where: {
+            id: transactionId,
+            status: { not: TransactionStatus.SUCCESS },
+          },
           data: { status },
+        });
+
+        if (statusUpdate.count === 0) {
+          return tx.transaction.findUnique({
+            where: { id: transactionId },
+            include: {
+              investment: {
+                include: {
+                  user: { select: { id: true, name: true, email: true } },
+                  projectStage: {
+                    select: {
+                      id: true,
+                      title: true,
+                      project: { select: { id: true, title: true } },
+                    },
+                  },
+                },
+              },
+            },
+          });
+        }
+
+        const updatedTransaction = await tx.transaction.findUniqueOrThrow({
+          where: { id: transactionId },
           include: {
             investment: {
               include: {
@@ -130,19 +257,25 @@ export class TransactionService {
           },
         });
 
-        // Confirmer l'investissement si pas déjà confirmé
-        if (transaction.investment.status !== 'CONFIRMED') {
-          await tx.investment.update({
-            where: { id: transaction.investmentId },
-            data: { status: 'CONFIRMED' },
-          });
+        // Confirm only once even if the provider retries or sends concurrent webhooks.
+        const investmentConfirmation = await tx.investment.updateMany({
+          where: {
+            id: transaction.investmentId,
+            status: 'PENDING',
+          },
+          data: { status: 'CONFIRMED' },
+        });
 
+        if (investmentConfirmation.count === 1) {
           // Incrémenter currentAmount du stage
           await tx.project_stage.update({
             where: { id: transaction.investment.projectStageId },
             data: {
               currentAmount: {
                 increment: transaction.amount,
+              },
+              reservedAmount: {
+                decrement: transaction.amount,
               },
             },
           });
@@ -210,7 +343,8 @@ export class TransactionService {
     // Send notification for failed payment
     if (
       status === TransactionStatus.FAILED &&
-      transaction.type === TransactionType.PAYMENT
+      transaction.type === TransactionType.PAYMENT &&
+      transaction.status !== status
     ) {
       await this.notificationService.notifyPaymentFailed(
         updatedTransaction.investment.id,
@@ -223,7 +357,8 @@ export class TransactionService {
     // Send notification for successful refund
     if (
       status === TransactionStatus.SUCCESS &&
-      transaction.type === TransactionType.REFUND
+      transaction.type === TransactionType.REFUND &&
+      transaction.status !== status
     ) {
       await this.notificationService.notifyRefundProcessed(
         updatedTransaction.investment.id,
@@ -239,7 +374,8 @@ export class TransactionService {
     // Send notification for successful dividend
     if (
       status === TransactionStatus.SUCCESS &&
-      transaction.type === TransactionType.DIVIDEND
+      transaction.type === TransactionType.DIVIDEND &&
+      transaction.status !== status
     ) {
       await this.notificationService.notifyDividendPaid(
         updatedTransaction.investment.user.id,

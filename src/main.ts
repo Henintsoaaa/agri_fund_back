@@ -7,11 +7,23 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { join } from 'path';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
+import { raw, type Request } from 'express';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bodyParser: false, // Required for Better Auth
   });
+
+  app.use(
+    '/webhook',
+    raw({ type: 'application/json', limit: '2mb' }),
+    (request: Request & { rawBody?: Buffer }, _response, next) => {
+      request.rawBody = Buffer.isBuffer(request.body)
+        ? request.body
+        : undefined;
+      next();
+    },
+  );
 
   // Serve static files from uploads directory
   // Use process.cwd() to get the current working directory (project root)

@@ -1,4 +1,12 @@
-import { describe, it, expect, beforeEach, jest, mock } from 'bun:test';
+import {
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  jest,
+  mock,
+} from 'bun:test';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { PaymentService } from './payment.service';
 import type { PrismaService } from '../prisma/prisma.service';
@@ -8,6 +16,7 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 
 mock.module('stripe', () => ({
@@ -39,6 +48,23 @@ const { TransactionService: TransactionServiceClass } =
   await import('../transaction/transaction.service');
 const { InvestmentService: InvestmentServiceClass } =
   await import('../investment/investment.service');
+
+const originalFetch = globalThis.fetch;
+const paymentEnvKeys = [
+  'STRIPE_SECRET_KEY',
+  'PAYPAL_CLIENT_ID',
+  'PAYPAL_CLIENT_SECRET',
+  'PAYPAL_MODE',
+  'PAYPAL_MGA_ENABLED',
+  'PAYPAL_WEBHOOK_ID',
+  'FRONTEND_URL',
+  'BANK_IBAN',
+  'BANK_BIC',
+  'BANK_BENEFICIARY',
+] as const;
+const originalPaymentEnv = Object.fromEntries(
+  paymentEnvKeys.map((key) => [key, process.env[key]]),
+);
 
 describe('PaymentService', () => {
   let service: PaymentService;
@@ -78,6 +104,7 @@ describe('PaymentService', () => {
     },
     transaction: {
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
@@ -93,7 +120,34 @@ describe('PaymentService', () => {
     confirmInvestment: jest.fn(),
   };
 
+  const mockedFetch = jest.fn(async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith('/v1/oauth2/token')) {
+      return Response.json({ access_token: 'paypal-test-access-token' });
+    }
+    if (url.endsWith('/v1/notifications/verify-webhook-signature')) {
+      return Response.json({ verification_status: 'SUCCESS' });
+    }
+    return Response.json({
+      id: 'paypal-order-123',
+      status: 'CREATED',
+      links: [{ rel: 'approve', href: 'https://paypal.test/approve' }],
+    });
+  }) as typeof fetch;
+
   beforeEach(async () => {
+    process.env.STRIPE_SECRET_KEY = 'sk_test_123456789';
+    process.env.PAYPAL_CLIENT_ID = 'paypal-test-client';
+    process.env.PAYPAL_CLIENT_SECRET = 'paypal-test-secret';
+    process.env.PAYPAL_MODE = 'sandbox';
+    process.env.PAYPAL_MGA_ENABLED = 'true';
+    process.env.PAYPAL_WEBHOOK_ID = 'paypal-test-webhook';
+    process.env.FRONTEND_URL = 'http://localhost:5173';
+    process.env.BANK_IBAN = 'TEST-IBAN';
+    process.env.BANK_BIC = 'TEST-BIC';
+    process.env.BANK_BENEFICIARY = 'Test beneficiary';
+    globalThis.fetch = mockedFetch;
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentServiceClass,
@@ -113,8 +167,16 @@ describe('PaymentService', () => {
     // Reset mocks
     jest.clearAllMocks();
 
-    // Set Stripe secret key in environment
-    process.env.STRIPE_SECRET_KEY = 'sk_test_123456789';
+    mockedFetch.mockClear();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    for (const key of paymentEnvKeys) {
+      const value = originalPaymentEnv[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
 
   describe('processPayment', () => {
@@ -144,6 +206,15 @@ describe('PaymentService', () => {
       await expect(
         service.processPayment('inv-123', 1000, 'STRIPE', user),
       ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('should reject a payment amount that differs from the investment', async () => {
+      mockPrismaService.investment.findUnique.mockResolvedValue(mockInvestment);
+
+      await expect(
+        service.processPayment('inv-123', 900, 'STRIPE'),
+      ).rejects.toThrow(BadRequestException);
+      expect(mockTransactionService.createTransaction).not.toHaveBeenCalled();
     });
 
     it('should allow admin to process payment for any investment', async () => {
@@ -197,17 +268,62 @@ describe('PaymentService', () => {
       expect(result.paymentIntentId).toBeDefined();
     });
 
-    it('should throw BadRequestException for PayPal provider', async () => {
+    it('should create a PayPal order and return its approval URL', async () => {
+      mockPrismaService.investment.findUnique.mockResolvedValue(mockInvestment);
+      mockTransactionService.createTransaction.mockResolvedValue({
+        ...mockTransaction,
+        provider: 'PAYPAL',
+      });
+
+      const user = { id: 'user-123', role: 'INVESTOR' };
+
+      const result = await service.processPayment(
+        'inv-123',
+        1000,
+        'PAYPAL',
+        user,
+      );
+
+      expect(result.approvalUrl).toBe('https://paypal.test/approve');
+      expect(result.orderId).toBe('paypal-order-123');
+      expect(mockPrismaService.transaction.update).toHaveBeenCalledWith({
+        where: { id: 'trans-123' },
+        data: { providerTransactionId: 'paypal-order-123' },
+      });
+    });
+
+    it('should refuse PayPal payments without credentials without making a network call', async () => {
+      delete process.env.PAYPAL_CLIENT_ID;
+      mockPrismaService.investment.findUnique.mockResolvedValue(mockInvestment);
+      mockTransactionService.createTransaction.mockResolvedValue({
+        ...mockTransaction,
+        provider: 'PAYPAL',
+      });
+
+      await expect(
+        service.processPayment('inv-123', 1000, 'PAYPAL', {
+          id: 'user-123',
+          role: 'INVESTOR',
+        }),
+      ).rejects.toThrow(ServiceUnavailableException);
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
+    it('should block PayPal payments in MGA unless the merchant currency is confirmed', async () => {
+      process.env.PAYPAL_MGA_ENABLED = 'false';
       mockPrismaService.investment.findUnique.mockResolvedValue(mockInvestment);
       mockTransactionService.createTransaction.mockResolvedValue(
         mockTransaction,
       );
 
-      const user = { id: 'user-123', role: 'INVESTOR' };
-
       await expect(
-        service.processPayment('inv-123', 1000, 'PAYPAL', user),
-      ).rejects.toThrow(BadRequestException);
+        service.processPayment('inv-123', 1000, 'PAYPAL', {
+          id: 'user-123',
+          role: 'INVESTOR',
+        }),
+      ).rejects.toThrow(ServiceUnavailableException);
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(mockTransactionService.createTransaction).not.toHaveBeenCalled();
     });
 
     it('should process bank transfer and return instructions', async () => {
@@ -228,6 +344,86 @@ describe('PaymentService', () => {
       expect(result).toBeDefined();
       expect(result.status).toBe('PENDING');
       expect(result.instructions).toBeDefined();
+    });
+
+    it('should not return placeholder bank coordinates when configuration is missing', async () => {
+      delete process.env.BANK_IBAN;
+      mockPrismaService.investment.findUnique.mockResolvedValue(mockInvestment);
+      mockTransactionService.createTransaction.mockResolvedValue({
+        ...mockTransaction,
+        provider: 'BANK_TRANSFER',
+      });
+
+      await expect(
+        service.processPayment('inv-123', 1000, 'BANK_TRANSFER', {
+          id: 'user-123',
+          role: 'INVESTOR',
+        }),
+      ).rejects.toThrow(ServiceUnavailableException);
+    });
+  });
+
+  describe('handleWebhook', () => {
+    it('confirms a PayPal refund after verifying the webhook signature', async () => {
+      const event = {
+        event_type: 'PAYMENT.CAPTURE.REFUNDED',
+        resource: {
+          id: 'paypal-refund-123',
+          amount: { value: '500', currency_code: 'MGA' },
+        },
+      };
+      mockPrismaService.transaction.findFirst.mockResolvedValue({
+        id: 'refund-transaction-123',
+        amount: 500,
+      });
+
+      const result = await service.handleWebhook(
+        'PAYPAL',
+        Buffer.from(JSON.stringify(event)),
+        '',
+        { 'paypal-transmission-id': 'transmission-123' },
+      );
+
+      expect(mockPrismaService.transaction.findFirst).toHaveBeenCalledWith({
+        where: {
+          provider: 'PAYPAL',
+          providerTransactionId: 'paypal-refund-123',
+          type: 'REFUND',
+        },
+      });
+      expect(transactionService.updateTransactionStatus).toHaveBeenCalledWith(
+        'refund-transaction-123',
+        'SUCCESS',
+      );
+      expect(result).toMatchObject({
+        received: true,
+        eventType: 'PAYMENT.CAPTURE.REFUNDED',
+        transactionId: 'refund-transaction-123',
+      });
+    });
+
+    it('rejects a PayPal refund webhook whose amount differs from the transaction', async () => {
+      mockPrismaService.transaction.findFirst.mockResolvedValue({
+        id: 'refund-transaction-123',
+        amount: 500,
+      });
+      const event = {
+        event_type: 'PAYMENT.CAPTURE.REFUNDED',
+        resource: {
+          id: 'paypal-refund-123',
+          amount: { value: '400', currency_code: 'MGA' },
+        },
+      };
+
+      await expect(
+        service.handleWebhook(
+          'PAYPAL',
+          Buffer.from(JSON.stringify(event)),
+          '',
+          {},
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(transactionService.updateTransactionStatus).not.toHaveBeenCalled();
     });
   });
 

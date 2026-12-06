@@ -96,17 +96,6 @@ export class InvestmentService {
         },
       });
 
-      // Créer la transaction PAYMENT PENDING
-      await tx.transaction.create({
-        data: {
-          investmentId: investment.id,
-          amount,
-          type: TransactionType.PAYMENT,
-          status: TransactionStatus.PENDING,
-          provider: investmentData.provider || 'STRIPE',
-        },
-      });
-
       // Send notification
       await this.notificationService.notifyInvestmentCreated(
         investment.id,
