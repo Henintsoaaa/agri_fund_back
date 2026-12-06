@@ -1,4 +1,11 @@
-import { Controller, Get, Query, UseGuards, Req } from '@nestjs/common';
+import {
+  Controller,
+  ForbiddenException,
+  Get,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { BetterAuthGuard } from '../common/guards/better-auth.guard';
 
@@ -11,15 +18,15 @@ export class ReportsController {
   async generateReport(
     @Query('type') type: string,
     @Query('period') period: string,
-    @Req() req: any,
+    @Req() req: { user: { role: string } },
   ) {
     // Only admins should access this
     if (req.user.role !== 'ADMIN') {
-      throw new Error('Unauthorized');
+      throw new ForbiddenException('Only admins can access reports');
     }
 
     const now = new Date();
-    let startDate = new Date();
+    const startDate = new Date();
 
     // Calculate date range based on period
     switch (period) {
@@ -39,7 +46,7 @@ export class ReportsController {
         startDate.setMonth(now.getMonth() - 1);
     }
 
-    let data: any = {};
+    let data: Record<string, unknown> = {};
 
     switch (type) {
       case 'users':
@@ -205,30 +212,12 @@ export class ReportsController {
 
   @Get('list')
   @UseGuards(BetterAuthGuard)
-  async listReports(@Req() req: any) {
+  listReports(@Req() req: { user: { role: string } }) {
     if (req.user.role !== 'ADMIN') {
-      throw new Error('Unauthorized');
+      throw new ForbiddenException('Only admins can access reports');
     }
 
-    // Return mock list for now - in production, save reports to database
-    const now = new Date();
-    return [
-      {
-        id: '1',
-        name: 'Users Report - Last Month',
-        type: 'users',
-        period: 'month',
-        generatedAt: new Date(now.getTime() - 86400000),
-        size: '2.5 MB',
-      },
-      {
-        id: '2',
-        name: 'Investments Report - Last Quarter',
-        type: 'investments',
-        period: 'quarter',
-        generatedAt: new Date(now.getTime() - 172800000),
-        size: '5.1 MB',
-      },
-    ];
+    // Reports are generated on demand and are not persisted yet.
+    return [];
   }
 }

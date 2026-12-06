@@ -1,10 +1,12 @@
-import { Injectable } from '@nestjs/common';
+import {
+  Injectable,
+  InternalServerErrorException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import type { Response } from 'express';
 import { AuthService as BetterAuthService } from '@thallesp/nestjs-better-auth';
 import { PrismaService } from '../prisma/prisma.service';
-import {
-  CreateUserDto,
-  CreateUserWithDefaultPassDto,
-} from './dto/create-user.dto';
+import { CreateUserDto } from './dto/create-user.dto';
 import { SigningDto } from './dto/signing-dto';
 import { NotificationService } from '../notification/notification.service';
 
@@ -44,7 +46,7 @@ export class AuthService {
     return result;
   }
 
-  async login(user: SigningDto, res: any) {
+  async login(user: SigningDto, res: Response) {
     const { email, password } = user;
 
     // Appeler better-auth handler directement
@@ -56,14 +58,46 @@ export class AuthService {
       asResponse: true, // Demander la réponse HTTP complète
     });
 
-    // Extraire les cookies de la réponse better-auth
+    const responseData: unknown = await betterAuthResponse.json();
+
+    if (!betterAuthResponse.ok) {
+      if (betterAuthResponse.status >= 500) {
+        throw new InternalServerErrorException(
+          "Le service d'authentification est indisponible",
+        );
+      }
+
+      throw new UnauthorizedException('Email ou mot de passe invalide');
+    }
+
+    if (
+      typeof responseData !== 'object' ||
+      responseData === null ||
+      !('user' in responseData) ||
+      typeof responseData.user !== 'object' ||
+      responseData.user === null ||
+      !('id' in responseData.user) ||
+      typeof responseData.user.id !== 'string'
+    ) {
+      throw new UnauthorizedException('Email ou mot de passe invalide');
+    }
+
+    // Récupérer l'utilisateur complet depuis la base
+    const responseUser = await this.prisma.user.findUnique({
+      where: { id: responseData.user.id },
+    });
+
+    if (!responseUser) {
+      throw new UnauthorizedException('Email ou mot de passe invalide');
+    }
+
+    // Extraire les cookies de la réponse better-auth après validation du compte.
     const setCookieHeader = betterAuthResponse.headers.get('set-cookie');
     let sessionToken: string | null = null;
 
     if (setCookieHeader) {
       res.setHeader('Set-Cookie', setCookieHeader);
 
-      // Extraire le token signé complet du cookie
       const tokenMatch = setCookieHeader.match(
         /better-auth\.session_token=([^;]+)/,
       );
@@ -71,13 +105,6 @@ export class AuthService {
         sessionToken = decodeURIComponent(tokenMatch[1]);
       }
     }
-
-    const responseData = await betterAuthResponse.json();
-
-    // Récupérer l'utilisateur complet depuis la base
-    const responseUser = await this.prisma.user.findUnique({
-      where: { id: responseData.user.id },
-    });
 
     return {
       ...responseData,
@@ -145,10 +172,15 @@ export class AuthService {
       return await this.auth.api.signOut({
         headers,
       });
-    } catch (error) {
+    } catch (error: unknown) {
       // Si la session n'existe pas (P2025), on retourne success quand même
       // car l'utilisateur est déjà déconnecté
-      if (error.code === 'P2025') {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === 'P2025'
+      ) {
         return { success: true };
       }
       throw error;

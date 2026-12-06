@@ -285,29 +285,54 @@ export class ProjectService {
       },
     });
 
+    type InvestorSummary = {
+      id: string;
+      name: string;
+      email: string;
+      phone: string | null;
+      image: string | null;
+      totalInvested: number;
+      totalPending: number;
+      investments: Array<{
+        id: string;
+        amount: number;
+        status: (typeof investments)[number]['status'];
+        investmentDate: Date;
+        stage: string;
+        stageOrder: number;
+      }>;
+    };
+
     // Grouper les investissements par utilisateur
-    const investorMap = new Map();
+    const investorMap = new Map<string, InvestorSummary>();
 
     investments.forEach((investment) => {
       const userId = investment.user.id;
+      let investor = investorMap.get(userId);
 
-      if (!investorMap.has(userId)) {
-        investorMap.set(userId, {
+      if (!investor) {
+        investor = {
           id: userId,
           name: investment.user.name,
           email: investment.user.email,
           phone: investment.user.phoneNumber,
           image: investment.user.image,
           totalInvested: 0,
+          totalPending: 0,
           investments: [],
-        });
+        };
+        investorMap.set(userId, investor);
       }
 
-      const investor = investorMap.get(userId);
-      investor.totalInvested += investment.amount;
+      if (investment.status === 'CONFIRMED') {
+        investor.totalInvested += investment.amount;
+      } else if (investment.status === 'PENDING') {
+        investor.totalPending += investment.amount;
+      }
       investor.investments.push({
         id: investment.id,
         amount: investment.amount,
+        status: investment.status,
         investmentDate: investment.investmentDate,
         stage: investment.projectStage.title,
         stageOrder: investment.projectStage.stageOrder,
@@ -326,6 +351,11 @@ export class ProjectService {
         (sum, investor) => sum + investor.totalInvested,
         0,
       ),
+      totalPending: investors.reduce(
+        (sum, investor) => sum + investor.totalPending,
+        0,
+      ),
+      investments: investments.length,
       investors,
     };
   }

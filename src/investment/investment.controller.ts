@@ -9,12 +9,17 @@ import {
   Req,
   ForbiddenException,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import { InvestmentService } from './investment.service';
 import { CreateInvestmentDto } from './dto/CreateInvestment.dto';
 import { InvestmentStatus } from '@/generated/prisma/enums';
 import { BetterAuthGuard } from '../common/guards/better-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
+
+type AuthenticatedRequest = Request & {
+  user: { id: string; role: string };
+};
 
 @Controller('investment')
 export class InvestmentController {
@@ -29,7 +34,7 @@ export class InvestmentController {
   @Roles('INVESTOR')
   async createInvestment(
     @Body() createInvestmentDto: CreateInvestmentDto,
-    @Req() req,
+    @Req() req: AuthenticatedRequest,
   ) {
     // Vérifier que l'investisseur crée son propre investissement
     if (
@@ -59,7 +64,10 @@ export class InvestmentController {
   @Patch(':id/cancel')
   @UseGuards(BetterAuthGuard, RolesGuard)
   @Roles('INVESTOR', 'ADMIN')
-  async cancelInvestment(@Param('id') investmentId: string, @Req() req) {
+  async cancelInvestment(
+    @Param('id') investmentId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
     // Vérifier que l'investisseur annule son propre investissement
     if (req.user.role === 'INVESTOR') {
       const investment = await this.investmentService.getInvestorInvestments(
@@ -83,7 +91,7 @@ export class InvestmentController {
   @Roles('INVESTOR', 'ADMIN')
   async getInvestorInvestments(
     @Param('investorId') investorId: string,
-    @Req() req,
+    @Req() req: AuthenticatedRequest,
   ) {
     // Un investisseur ne peut voir que ses propres investissements
     if (req.user.role === 'INVESTOR' && investorId !== req.user.id) {
@@ -92,6 +100,13 @@ export class InvestmentController {
       );
     }
     return await this.investmentService.getInvestorInvestments(investorId);
+  }
+
+  @Get('pending')
+  @UseGuards(BetterAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  async getPendingInvestments() {
+    return this.investmentService.getPendingInvestments();
   }
 
   /**
@@ -112,7 +127,10 @@ export class InvestmentController {
   @Get('roi/:investorId')
   @UseGuards(BetterAuthGuard, RolesGuard)
   @Roles('INVESTOR', 'ADMIN')
-  async calculateROI(@Param('investorId') investorId: string, @Req() req) {
+  async calculateROI(
+    @Param('investorId') investorId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
     // Un investisseur ne peut voir que son propre ROI
     if (req.user.role === 'INVESTOR' && investorId !== req.user.id) {
       throw new ForbiddenException('Vous ne pouvez voir que votre propre ROI');

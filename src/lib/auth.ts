@@ -7,6 +7,7 @@ import { LoggerService } from '@/src/common/logger/logger.service';
 
 const prisma = new PrismaService();
 const logger = new LoggerService('BetterAuth');
+const isProduction = process.env.NODE_ENV === 'production';
 
 export const auth = betterAuth({
   database: prismaAdapter(prisma, {
@@ -22,8 +23,8 @@ export const auth = betterAuth({
       name: 'better-auth.session_token',
       options: {
         httpOnly: true,
-        sameSite: 'lax',
-        secure: false, // Set to true when using HTTPS
+        sameSite: isProduction ? 'none' : 'lax',
+        secure: isProduction,
         path: '/',
       },
     },

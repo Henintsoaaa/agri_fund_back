@@ -1,81 +1,124 @@
-import { Controller, Get, Put, Body, UseGuards, Req } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Put,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  IsBoolean,
+  IsEmail,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Min,
+} from 'class-validator';
 import { BetterAuthGuard } from '../common/guards/better-auth.guard';
+import { Roles } from '../common/decorators/roles.decorator';
+import { RolesGuard } from '../common/guards/roles.guard';
+import { PrismaService } from '../prisma/prisma.service';
 
-export interface PlatformSettings {
-  platformName: string;
-  platformEmail: string;
-  minInvestment: number;
-  maxInvestment: number;
-  platformFee: number;
-  enableEmailNotifications: boolean;
-  enablePushNotifications: boolean;
-  notifyOnNewProject: boolean;
-  notifyOnInvestment: boolean;
-  requireTwoFactor: boolean;
-  sessionTimeout: number;
-  passwordMinLength: number;
-  autoBackupEnabled: boolean;
-  backupFrequency: string;
+class UpdatePlatformSettingsDto {
+  @IsOptional()
+  @IsString()
+  platformName?: string;
+
+  @IsOptional()
+  @IsEmail()
+  platformEmail?: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  minInvestment?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  maxInvestment?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  platformFee?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  enableEmailNotifications?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  enablePushNotifications?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  notifyOnNewProject?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  notifyOnInvestment?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  requireTwoFactor?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  sessionTimeout?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  passwordMinLength?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  autoBackupEnabled?: boolean;
+
+  @IsOptional()
+  @IsString()
+  backupFrequency?: string;
 }
 
-// In-memory storage for demo - in production, store in database
-let platformSettings: PlatformSettings = {
-  platformName: 'Amonita',
-  platformEmail: 'contact@amonita.com',
-  minInvestment: 1000,
-  maxInvestment: 1000000,
-  platformFee: 5,
-  enableEmailNotifications: true,
-  enablePushNotifications: false,
-  notifyOnNewProject: true,
-  notifyOnInvestment: true,
-  requireTwoFactor: false,
-  sessionTimeout: 30,
-  passwordMinLength: 8,
-  autoBackupEnabled: true,
-  backupFrequency: 'daily',
-};
-
 @Controller('settings')
+@UseGuards(BetterAuthGuard, RolesGuard)
+@Roles('ADMIN')
 export class SettingsController {
-  @Get('platform')
-  @UseGuards(BetterAuthGuard)
-  async getPlatformSettings(@Req() req: any) {
-    if (req.user.role !== 'ADMIN') {
-      throw new Error('Unauthorized');
-    }
+  constructor(private readonly prismaService: PrismaService) {}
 
-    return platformSettings;
+  @Get('platform')
+  async getPlatformSettings() {
+    return this.prismaService.platformSettings.upsert({
+      where: { id: 'singleton' },
+      create: {},
+      update: {},
+    });
   }
 
   @Put('platform')
-  @UseGuards(BetterAuthGuard)
-  async updatePlatformSettings(
-    @Body() settings: Partial<PlatformSettings>,
-    @Req() req: any,
-  ) {
-    if (req.user.role !== 'ADMIN') {
-      throw new Error('Unauthorized');
+  async updatePlatformSettings(@Body() settings: UpdatePlatformSettingsDto) {
+    const current = await this.prismaService.platformSettings.findUnique({
+      where: { id: 'singleton' },
+      select: { minInvestment: true, maxInvestment: true },
+    });
+    const minInvestment =
+      settings.minInvestment ?? current?.minInvestment ?? 1000;
+    const maxInvestment =
+      settings.maxInvestment ?? current?.maxInvestment ?? 1000000;
+
+    if (minInvestment > maxInvestment) {
+      throw new BadRequestException(
+        'Minimum investment cannot exceed maximum investment',
+      );
     }
 
-    platformSettings = { ...platformSettings, ...settings };
-    return {
-      message: 'Settings updated successfully',
-      settings: platformSettings,
-    };
-  }
-
-  @Put('platform/backup')
-  @UseGuards(BetterAuthGuard)
-  async triggerBackup(@Req() req: any) {
-    if (req.user.role !== 'ADMIN') {
-      throw new Error('Unauthorized');
-    }
-
-    // In production, trigger actual database backup
-    return {
-      message: 'Backup triggered successfully',
-      timestamp: new Date(),
-    };
+    return this.prismaService.platformSettings.upsert({
+      where: { id: 'singleton' },
+      create: settings,
+      update: settings,
+    });
   }
 }

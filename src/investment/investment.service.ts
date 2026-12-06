@@ -402,6 +402,37 @@ export class InvestmentService {
     });
   }
 
+  async getPendingInvestments() {
+    return this.prisma.investment.findMany({
+      where: { status: 'PENDING' },
+      include: {
+        user: {
+          select: { id: true, name: true, email: true },
+        },
+        projectStage: {
+          include: {
+            project: {
+              select: { id: true, title: true },
+            },
+          },
+        },
+        transaction: {
+          select: {
+            id: true,
+            amount: true,
+            type: true,
+            status: true,
+            provider: true,
+            providerTransactionId: true,
+            transactionDate: true,
+          },
+          orderBy: { createdAt: 'desc' },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
   /**
    * Retourne tous les investissements d'un stage (pour porteur).
    */

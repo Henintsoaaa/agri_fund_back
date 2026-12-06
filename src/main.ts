@@ -5,6 +5,8 @@ import { ValidationPipe } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { join } from 'path';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import helmet from 'helmet';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
@@ -16,6 +18,15 @@ async function bootstrap() {
   app.useStaticAssets(join(process.cwd(), 'uploads'), {
     prefix: '/uploads/',
   });
+
+  app.set('trust proxy', 1);
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+      crossOriginEmbedderPolicy: false,
+    }),
+  );
 
   app.use(cookieParser());
 
@@ -35,6 +46,24 @@ async function bootstrap() {
       transform: true, // Automatically transforms payload to DTO types
     }),
   );
+
+  const swaggerEnabled = process.env.SWAGGER_ENABLED !== 'false';
+  if (swaggerEnabled) {
+    const swaggerPath = process.env.SWAGGER_PATH || 'api/docs';
+    const config = new DocumentBuilder()
+      .setTitle('Amonita API')
+      .setDescription('API documentation for Amonita backend')
+      .setVersion('1.0.0')
+      .addCookieAuth('session', {
+        type: 'apiKey',
+        in: 'cookie',
+      })
+      .build();
+
+    const documentFactory = () => SwaggerModule.createDocument(app, config);
+    SwaggerModule.setup(swaggerPath, app, documentFactory);
+  }
+
   await app.listen(process.env.PORT ?? 3000);
 }
 bootstrap();

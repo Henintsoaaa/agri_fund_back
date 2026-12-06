@@ -46,7 +46,7 @@ export class WebhookController {
 
     switch (event.type) {
       case 'payment_intent.succeeded':
-        const paymentIntent = event.data.object as Stripe.PaymentIntent;
+        const paymentIntent = event.data.object;
         await this.transactionService.updateTransactionStatus(
           paymentIntent.metadata.investmentId,
           'SUCCESS',
@@ -58,7 +58,7 @@ export class WebhookController {
         break;
 
       case 'payment_intent.payment_failed':
-        const failedIntent = event.data.object as Stripe.PaymentIntent;
+        const failedIntent = event.data.object;
         await this.transactionService.updateTransactionStatus(
           failedIntent.metadata.investmentId,
           'FAILED',

@@ -1,14 +1,44 @@
+import { describe, it, expect, beforeEach, jest, mock } from 'bun:test';
 import { Test, TestingModule } from '@nestjs/testing';
-import { PaymentService } from './payment.service';
-import { PrismaService } from '../prisma/prisma.service';
-import { TransactionService } from '../transaction/transaction.service';
-import { InvestmentService } from '../investment/investment.service';
+import type { PaymentService } from './payment.service';
+import type { PrismaService } from '../prisma/prisma.service';
+import type { TransactionService } from '../transaction/transaction.service';
+import type { InvestmentService } from '../investment/investment.service';
 import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
 } from '@nestjs/common';
-import Stripe from 'stripe';
+
+mock.module('stripe', () => ({
+  default: class Stripe {
+    paymentIntents = {
+      create: jest.fn().mockImplementation(() => {
+        if (process.env.STRIPE_SECRET_KEY === 'invalid_key') {
+          throw new Error('Invalid API Key provided: invalid_key');
+        }
+
+        return Promise.resolve({
+          id: 'pi_test_123',
+          client_secret: 'cs_test_123',
+        });
+      }),
+    };
+    webhooks = {
+      constructEvent: jest.fn(),
+    };
+    constructor() {}
+  },
+}));
+
+const { PaymentService: PaymentServiceClass } =
+  await import('./payment.service');
+const { PrismaService: PrismaServiceClass } =
+  await import('../prisma/prisma.service');
+const { TransactionService: TransactionServiceClass } =
+  await import('../transaction/transaction.service');
+const { InvestmentService: InvestmentServiceClass } =
+  await import('../investment/investment.service');
 
 describe('PaymentService', () => {
   let service: PaymentService;
@@ -49,6 +79,7 @@ describe('PaymentService', () => {
     transaction: {
       findUnique: jest.fn(),
       create: jest.fn(),
+      update: jest.fn(),
       updateMany: jest.fn(),
     },
   };
@@ -65,17 +96,19 @@ describe('PaymentService', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
-        PaymentService,
-        { provide: PrismaService, useValue: mockPrismaService },
-        { provide: TransactionService, useValue: mockTransactionService },
-        { provide: InvestmentService, useValue: mockInvestmentService },
+        PaymentServiceClass,
+        { provide: PrismaServiceClass, useValue: mockPrismaService },
+        { provide: TransactionServiceClass, useValue: mockTransactionService },
+        { provide: InvestmentServiceClass, useValue: mockInvestmentService },
       ],
     }).compile();
 
-    service = module.get<PaymentService>(PaymentService);
-    prisma = module.get<PrismaService>(PrismaService);
-    transactionService = module.get<TransactionService>(TransactionService);
-    investmentService = module.get<InvestmentService>(InvestmentService);
+    service = module.get<PaymentService>(PaymentServiceClass);
+    prisma = module.get<PrismaService>(PrismaServiceClass);
+    transactionService = module.get<TransactionService>(
+      TransactionServiceClass,
+    );
+    investmentService = module.get<InvestmentService>(InvestmentServiceClass);
 
     // Reset mocks
     jest.clearAllMocks();
@@ -115,7 +148,9 @@ describe('PaymentService', () => {
 
     it('should allow admin to process payment for any investment', async () => {
       mockPrismaService.investment.findUnique.mockResolvedValue(mockInvestment);
-      mockTransactionService.createTransaction.mockResolvedValue(mockTransaction);
+      mockTransactionService.createTransaction.mockResolvedValue(
+        mockTransaction,
+      );
 
       const adminUser = { id: 'admin-user', role: 'ADMIN' };
 
@@ -133,7 +168,9 @@ describe('PaymentService', () => {
 
     it('should create transaction and process Stripe payment', async () => {
       mockPrismaService.investment.findUnique.mockResolvedValue(mockInvestment);
-      mockTransactionService.createTransaction.mockResolvedValue(mockTransaction);
+      mockTransactionService.createTransaction.mockResolvedValue(
+        mockTransaction,
+      );
 
       const user = { id: 'user-123', role: 'INVESTOR' };
 
@@ -157,12 +194,14 @@ describe('PaymentService', () => {
       });
 
       expect(result).toBeDefined();
-      expect(result.paymentId).toBeDefined();
+      expect(result.paymentIntentId).toBeDefined();
     });
 
     it('should throw BadRequestException for PayPal provider', async () => {
       mockPrismaService.investment.findUnique.mockResolvedValue(mockInvestment);
-      mockTransactionService.createTransaction.mockResolvedValue(mockTransaction);
+      mockTransactionService.createTransaction.mockResolvedValue(
+        mockTransaction,
+      );
 
       const user = { id: 'user-123', role: 'INVESTOR' };
 
@@ -173,7 +212,9 @@ describe('PaymentService', () => {
 
     it('should process bank transfer and return instructions', async () => {
       mockPrismaService.investment.findUnique.mockResolvedValue(mockInvestment);
-      mockTransactionService.createTransaction.mockResolvedValue(mockTransaction);
+      mockTransactionService.createTransaction.mockResolvedValue(
+        mockTransaction,
+      );
 
       const user = { id: 'user-123', role: 'INVESTOR' };
 
@@ -266,7 +307,9 @@ describe('PaymentService', () => {
 
     it('should allow owner to process their own payment', async () => {
       mockPrismaService.investment.findUnique.mockResolvedValue(mockInvestment);
-      mockTransactionService.createTransaction.mockResolvedValue(mockTransaction);
+      mockTransactionService.createTransaction.mockResolvedValue(
+        mockTransaction,
+      );
 
       const owner = { id: 'user-123', role: 'INVESTOR' };
 
@@ -284,7 +327,9 @@ describe('PaymentService', () => {
   describe('Edge Cases', () => {
     it('should handle Stripe errors gracefully', async () => {
       mockPrismaService.investment.findUnique.mockResolvedValue(mockInvestment);
-      mockTransactionService.createTransaction.mockResolvedValue(mockTransaction);
+      mockTransactionService.createTransaction.mockResolvedValue(
+        mockTransaction,
+      );
 
       // Force Stripe to throw an error by using invalid API key
       process.env.STRIPE_SECRET_KEY = 'invalid_key';
@@ -292,14 +337,17 @@ describe('PaymentService', () => {
       // Recreate service to pick up new env variable
       const module: TestingModule = await Test.createTestingModule({
         providers: [
-          PaymentService,
-          { provide: PrismaService, useValue: mockPrismaService },
-          { provide: TransactionService, useValue: mockTransactionService },
-          { provide: InvestmentService, useValue: mockInvestmentService },
+          PaymentServiceClass,
+          { provide: PrismaServiceClass, useValue: mockPrismaService },
+          {
+            provide: TransactionServiceClass,
+            useValue: mockTransactionService,
+          },
+          { provide: InvestmentServiceClass, useValue: mockInvestmentService },
         ],
       }).compile();
 
-      const newService = module.get<PaymentService>(PaymentService);
+      const newService = module.get<PaymentService>(PaymentServiceClass);
 
       const user = { id: 'user-123', role: 'INVESTOR' };
 
@@ -314,14 +362,17 @@ describe('PaymentService', () => {
 
       const module: TestingModule = await Test.createTestingModule({
         providers: [
-          PaymentService,
-          { provide: PrismaService, useValue: mockPrismaService },
-          { provide: TransactionService, useValue: mockTransactionService },
-          { provide: InvestmentService, useValue: mockInvestmentService },
+          PaymentServiceClass,
+          { provide: PrismaServiceClass, useValue: mockPrismaService },
+          {
+            provide: TransactionServiceClass,
+            useValue: mockTransactionService,
+          },
+          { provide: InvestmentServiceClass, useValue: mockInvestmentService },
         ],
       }).compile();
 
-      const newService = module.get<PaymentService>(PaymentService);
+      const newService = module.get<PaymentService>(PaymentServiceClass);
 
       // Service should be created but Stripe operations should fail
       expect(newService).toBeDefined();

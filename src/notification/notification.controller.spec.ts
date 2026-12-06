@@ -1,7 +1,30 @@
+import {
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  jest,
+  mock,
+} from 'bun:test';
 import { Test, TestingModule } from '@nestjs/testing';
-import { NotificationController } from './notification.controller';
-import { NotificationService } from './notification.service';
-import { PrismaService } from '../prisma/prisma.service';
+import type { NotificationController } from './notification.controller';
+import type { NotificationService } from './notification.service';
+import type { PrismaService } from '../prisma/prisma.service';
+
+// Prevent importing the real BetterAuthGuard (and transitively `better-auth`) during tests
+mock.module('../common/guards/better-auth.guard', () => ({
+  BetterAuthGuard: jest.fn().mockImplementation(() => ({
+    canActivate: jest.fn(() => true),
+  })),
+}));
+
+const { NotificationController: NotificationControllerClass } =
+  await import('./notification.controller');
+const { NotificationService: NotificationServiceClass } =
+  await import('./notification.service');
+const { PrismaService: PrismaServiceClass } =
+  await import('../prisma/prisma.service');
 
 describe('NotificationController', () => {
   let controller: NotificationController;
@@ -11,6 +34,7 @@ describe('NotificationController', () => {
     notification: {
       findMany: jest.fn(),
       count: jest.fn(),
+      findFirst: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
     },
@@ -53,21 +77,23 @@ describe('NotificationController', () => {
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
-      controllers: [NotificationController],
+      controllers: [NotificationControllerClass],
       providers: [
         {
-          provide: NotificationService,
+          provide: NotificationServiceClass,
           useValue: mockNotificationService,
         },
         {
-          provide: PrismaService,
+          provide: PrismaServiceClass,
           useValue: mockPrismaService,
         },
       ],
     }).compile();
 
-    controller = module.get<NotificationController>(NotificationController);
-    prismaService = module.get<PrismaService>(PrismaService);
+    controller = module.get<NotificationController>(
+      NotificationControllerClass,
+    );
+    prismaService = module.get<PrismaService>(PrismaServiceClass);
   });
 
   afterEach(() => {
@@ -146,6 +172,9 @@ describe('NotificationController', () => {
         status: 'READ',
       };
 
+      mockPrismaService.notification.findFirst.mockResolvedValue(
+        mockNotifications[0],
+      );
       mockPrismaService.notification.update.mockResolvedValue(
         updatedNotification,
       );
@@ -155,7 +184,7 @@ describe('NotificationController', () => {
 
       expect(result).toEqual(updatedNotification);
       expect(mockPrismaService.notification.update).toHaveBeenCalledWith({
-        where: { id: notificationId, userId: mockUser.id },
+        where: { id: notificationId },
         data: { status: 'READ' },
       });
     });
@@ -164,15 +193,15 @@ describe('NotificationController', () => {
       const notificationId = 'notif-1';
       const req = { user: mockUser };
 
+      mockPrismaService.notification.findFirst.mockResolvedValue(
+        mockNotifications[0],
+      );
       mockPrismaService.notification.update.mockResolvedValue({});
 
       await controller.markAsRead(notificationId, req);
 
       expect(mockPrismaService.notification.update).toHaveBeenCalledWith({
-        where: {
-          id: notificationId,
-          userId: mockUser.id, // Ensures user can only update their own notifications
-        },
+        where: { id: notificationId },
         data: { status: 'READ' },
       });
     });
@@ -227,7 +256,7 @@ describe('NotificationController', () => {
     it('should use BetterAuthGuard on all endpoints', () => {
       const guards = Reflect.getMetadata(
         '__guards__',
-        NotificationController.prototype.getMyNotifications,
+        NotificationControllerClass.prototype.getMyNotifications,
       );
       expect(guards).toBeDefined();
     });

@@ -249,19 +249,13 @@ export class PaymentService {
     // Traiter les événements Stripe
     switch (event.type) {
       case 'payment_intent.succeeded':
-        return await this.handlePaymentSuccess(
-          event.data.object as Stripe.PaymentIntent,
-        );
+        return await this.handlePaymentSuccess(event.data.object);
 
       case 'payment_intent.payment_failed':
-        return await this.handlePaymentFailed(
-          event.data.object as Stripe.PaymentIntent,
-        );
+        return await this.handlePaymentFailed(event.data.object);
 
       case 'charge.refunded':
-        return await this.handleRefundSuccess(
-          event.data.object as Stripe.Charge,
-        );
+        return await this.handleRefundSuccess(event.data.object);
 
       default:
         return { received: true, eventType: event.type };

@@ -5,16 +5,11 @@ import {
   Headers,
   Get,
   Param,
-  Req,
   Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { AuthService } from './auth.service';
-import {
-  AllowAnonymous,
-  OptionalAuth,
-  Session,
-  UserSession,
-} from '@thallesp/nestjs-better-auth';
+import { AllowAnonymous, OptionalAuth } from '@thallesp/nestjs-better-auth';
 import { CreateUserDto } from './dto/create-user.dto';
 import { SigningDto } from './dto/signing-dto';
 import { RequestPasswordResetDto } from './dto/request-password-reset.dto';
@@ -33,7 +28,10 @@ export class AuthController {
 
   @Post('login')
   @AllowAnonymous()
-  async login(@Body() user: SigningDto, @Res({ passthrough: true }) res: any) {
+  async login(
+    @Body() user: SigningDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
     return this.authService.login(user, res);
   }
 
@@ -71,10 +69,7 @@ export class AuthController {
 
   @Get('session')
   @OptionalAuth()
-  getSession(
-    @Headers() headers: Record<string, string>,
-    @Session() session: UserSession | null,
-  ) {
+  getSession(@Headers() headers: Record<string, string>) {
     return this.authService.getSession(headers);
   }
 }
